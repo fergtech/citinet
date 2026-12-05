@@ -29,5 +29,13 @@ travel inside the image, in `/licenses`.
 ## Tested
 
 2026-11-27: data written by MinIO `RELEASE.2025-09-07` was read, added to and deleted from by this
-SILO version, then opened again by MinIO. Same start command and health check as a hub uses. Not yet
-tested: a long-lived hub's real files, running on ARM, and the web console.
+SILO version, then opened again by MinIO. Same start command and health check as a hub uses.
+
+2026-11-27: the same round trip on a copy of a long-lived hub's real files (473 files, 6.9 GB,
+including one 4.2 GB multipart file added for the test). SILO read every file identically (checksum,
+size, type and partial reads), MinIO did so again afterwards for the 472 left after test additions
+and deletions, and the web console answered on both. This was a sample of that hub's files, not all
+of them.
+
+Not yet tested: running on ARM, and switching a live hub over. Take a fresh backup before switching
+an existing hub.
