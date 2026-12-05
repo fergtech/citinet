@@ -469,18 +469,47 @@ function Cmd-HealAddress {
   Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
   WLog 'healed'
 }
-$script:AddrTask = 'CitinetAddressWatch'
+# One task PER HUB. Scheduled tasks are machine-wide, so a single shared name meant the second hub
+# set up on a machine silently re-pointed (-Force) the first hub's task at itself.
+$script:LegacyAddrTask = 'CitinetAddressWatch'
+$script:AddrTask = $(if (EnvGet 'HUB_SLUG') { 'CitinetAddressWatch-' + (EnvGet 'HUB_SLUG') } else { $script:LegacyAddrTask })
+# Older installs registered the shared name. Remove it only when it is THIS hub's task (it runs this
+# very script); a legacy task that points at another hub's folder is that hub's and is left alone.
+function Remove-LegacyAddrTask {
+  if ($script:AddrTask -eq $script:LegacyAddrTask) { return }
+  $t = Get-ScheduledTask -TaskName $script:LegacyAddrTask -ErrorAction SilentlyContinue
+  if (-not $t) { return }
+  $args2 = ($t.Actions | ForEach-Object { [string]$_.Arguments }) -join ' '
+  if ($args2.IndexOf($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    Unregister-ScheduledTask -TaskName $script:LegacyAddrTask -Confirm:$false -ErrorAction SilentlyContinue
+  }
+}
 function Cmd-AutoAddress {
   $mode = if ($Rest.Count -gt 0) { [string]$Rest[0] } else { 'on' }
   if ($mode -eq 'off') {
     Unregister-ScheduledTask -TaskName $script:AddrTask -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-LegacyAddrTask
     Say 'ok Automatic address repair is off.'; return
   }
-  $ps = (Get-Command powershell.exe).Source
-  $action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" heal-address') -WorkingDirectory $HubDir
+  # powershell.exe -WindowStyle Hidden still flashes a console window every run when Windows Terminal
+  # is the default terminal host (the Windows 11 default). wscript.exe is a GUI-subsystem host and
+  # Run(...,0) starts PowerShell with no window at all, so the 2-minute timer is invisible.
+  $vbs = Join-Path $HubDir 'run-hidden.vbs'
+  $vbsBody = @'
+' Launches a PowerShell script fully hidden (no console flash). Usage: wscript.exe run-hidden.vbs "<script.ps1>" [args...]
+Dim cmd, i
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File """ & WScript.Arguments(0) & """"
+For i = 1 To WScript.Arguments.Count - 1
+  cmd = cmd & " " & WScript.Arguments(i)
+Next
+CreateObject("WScript.Shell").Run cmd, 0, False
+'@
+  Set-Content -LiteralPath $vbs -Value $vbsBody -Encoding ASCII
+  $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $vbs + '" "' + $PSCommandPath + '" heal-address') -WorkingDirectory $HubDir
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -Hidden
   Register-ScheduledTask -TaskName $script:AddrTask -Action $action -Trigger $trigger -Settings $settings -Description 'Keeps the Citinet hub reachable when this machine''s network address changes' -Force | Out-Null
+  Remove-LegacyAddrTask
   Write-Host 'ok Automatic address repair is on - this hub now follows its network address (checked every 2 minutes).' -ForegroundColor Green
 }
 

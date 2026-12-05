@@ -87,6 +87,24 @@ export interface HubScriptConfig {
    * creation, not silently added to every hub.
    */
   enableComms?: boolean;
+  /**
+   * Host ports this hub binds. Defaults are 9090/443/80/9001. Only one process
+   * can hold a host port, so a second hub on a machine that already runs one
+   * must set all four to unused values (e.g. 9091/8443/8080/9002). The setup
+   * script's health check and printed URLs follow `api`.
+   */
+  ports?: { api?: number; https?: number; http?: number; storageConsole?: number };
+  /**
+   * Where the hub folder (compose, .env, Caddyfile, data) lives. Defaults to
+   * ~/citinet-hub-<slug>. Setting it (e.g. to a folder on a USB drive) keeps the
+   * whole hub self-contained in one movable directory.
+   */
+  hubDir?: string;
+}
+
+/** Host API port for this hub (what the setup script polls and prints). */
+function apiPortOf(config: HubScriptConfig): number {
+  return config.ports?.api ?? 9090;
 }
 
 /** Every hub's automatic HTTPS hostname — derived from its slug, never asked of the creator. */
@@ -153,7 +171,7 @@ function generateEnvContent(config: HubScriptConfig): string {
     ...(config.hubLng !== undefined ? ['HUB_LNG=' + config.hubLng] : []),
     'HUB_DESCRIPTION=' + config.hubDescription,
     'HUB_VISIBILITY=' + config.visibility,
-    'API_PORT=9090',
+    'API_PORT=' + apiPortOf(config),
     // These four are the only host-published ports this stack ever binds
     // (everything else is either container-internal or already isolated per
     // hub, see container_name in the generated docker-compose.yml). They only
@@ -162,9 +180,9 @@ function generateEnvContent(config: HubScriptConfig): string {
     // (e.g. 8443/8080/9091) before first run to host a second hub alongside
     // one already here; leave as-is otherwise.
     '# Only matters when running a second hub on this same machine -- see comment above.',
-    'HTTPS_PORT=443',
-    'HTTP_PORT=80',
-    'STORAGE_CONSOLE_PORT=9001',
+    'HTTPS_PORT=' + (config.ports?.https ?? 443),
+    'HTTP_PORT=' + (config.ports?.http ?? 80),
+    'STORAGE_CONSOLE_PORT=' + (config.ports?.storageConsole ?? 9001),
     '',
     '# Admin Account (first-run setup)',
     'ADMIN_USERNAME=' + config.adminUsername,
@@ -793,11 +811,11 @@ function buildBashTailscaleSection(config: HubScriptConfig): string[] {
     '',
     '# Enable Funnel -- makes hub reachable worldwide at your Tailscale HTTPS URL',
     '# Run in background so the script continues (funnel keeps running after script exits)',
-    'ok "Enabling Tailscale Funnel on port 9090..."',
+    'ok "Enabling Tailscale Funnel on port ' + apiPortOf(config) + '..."',
     'if [ "$OS_TYPE" = "linux" ]; then',
-    '  sudo tailscale funnel 9090 &',
+    '  sudo tailscale funnel ' + apiPortOf(config) + ' &',
     'else',
-    '  tailscale funnel 9090 &',
+    '  tailscale funnel ' + apiPortOf(config) + ' &',
     'fi',
     'sleep 3  # give funnel a moment to initialize',
     'ok "Funnel active (background) -- hub will be publicly accessible"',
@@ -831,7 +849,7 @@ function generateBashScript(config: HubScriptConfig): string {
     // on this same machine lands in its own directory instead of colliding
     // with one already there -- the slug is registry-unique by construction,
     // so this can never collide between two different hubs either.
-    'HUB_DIR="$HOME/citinet-hub-' + config.hubSlug + '"',
+    'HUB_DIR="' + (config.hubDir ?? '$HOME/citinet-hub-' + config.hubSlug) + '"',
     '',
     'ok()   { echo "  [ok] $1"; }',
     'warn() { echo "  [!!] $1"; }',
@@ -1069,7 +1087,7 @@ function generateBashScript(config: HubScriptConfig): string {
     'MAX=40',
     'N=0',
     'while [ $N -lt $MAX ]; do',
-    '  if curl -sf http://localhost:9090/health >/dev/null 2>&1; then',
+    '  if curl -sf http://localhost:' + apiPortOf(config) + '/health >/dev/null 2>&1; then',
     '    break',
     '  fi',
     '  N=$((N + 1))',
@@ -1094,7 +1112,7 @@ function generateBashScript(config: HubScriptConfig): string {
     'echo "  ' + config.hubName + ' is live!"',
     'echo "  ============================================"',
     'echo ""',
-    'echo "  Local URL: http://localhost:9090"',
+    'echo "  Local URL: http://localhost:' + apiPortOf(config) + '"',
     ...(isTailscale ? [
       'if [ -n "${TUNNEL_URL:-}" ]; then',
       '  echo "  Public URL: $TUNNEL_URL"',
@@ -1154,14 +1172,14 @@ function buildPsTailscaleSection(config: HubScriptConfig): string[] {
     '',
     '# Enable Funnel -- makes hub reachable worldwide at your Tailscale HTTPS URL.',
     '# Run via Start-Process so it is non-blocking (funnel keeps running after script exits).',
-    'Ok "Enabling Tailscale Funnel on port 9090..."',
-    '$FunnelProc = Start-Process -FilePath "tailscale" -ArgumentList "funnel", "9090" -WindowStyle Hidden -PassThru',
+    'Ok "Enabling Tailscale Funnel on port ' + apiPortOf(config) + '..."',
+    '$FunnelProc = Start-Process -FilePath "tailscale" -ArgumentList "funnel", "' + apiPortOf(config) + '" -WindowStyle Hidden -PassThru',
     'Start-Sleep 3  # give the funnel a moment to set up',
     'if ($FunnelProc.HasExited) {',
     '  Warn "Funnel could not start. HTTPS certificates must be enabled first:"',
     '  Write-Host "    1. Go to https://login.tailscale.com/admin/dns"',
     '  Write-Host "    2. Enable HTTPS Certificates"',
-    '  Write-Host "    3. After your hub is running, run: tailscale funnel 9090"',
+    '  Write-Host "    3. After your hub is running, run: tailscale funnel ' + apiPortOf(config) + '"',
     '  Write-Host "    (Your hub is still reachable on your Tailscale network without Funnel)"',
     '} else {',
     '  Ok "Funnel active (background) -- hub will be publicly accessible"',
@@ -1220,7 +1238,7 @@ function generatePowerShellScript(config: HubScriptConfig): string {
     '',
     // Slug-suffixed for the same reason as the bash script's HUB_DIR -- a
     // second hub on this machine gets its own directory automatically.
-    '$HubDir = "$env:USERPROFILE\\citinet-hub-' + config.hubSlug + '"',
+    '$HubDir = "' + (config.hubDir ?? '$env:USERPROFILE\\citinet-hub-' + config.hubSlug) + '"',
     '',
     'function Ok($msg)   { Write-Host "  [ok] $msg" -ForegroundColor Green }',
     'function Warn($msg) { Write-Host "  [!!] $msg" -ForegroundColor Yellow }',
@@ -1458,7 +1476,7 @@ function generatePowerShellScript(config: HubScriptConfig): string {
     '',
     'while ($Attempt -lt $MaxAttempts) {',
     '  try {',
-    '    $r = Invoke-WebRequest -Uri "http://localhost:9090/health" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop',
+    '    $r = Invoke-WebRequest -Uri "http://localhost:' + apiPortOf(config) + '/health" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop',
     '    if ($r.StatusCode -eq 200) { $HubReady = $true; break }',
     '  } catch {}',
     '  $Attempt++',
@@ -1484,7 +1502,7 @@ function generatePowerShellScript(config: HubScriptConfig): string {
     'Write-Host "  ' + config.hubName + ' is live!" -ForegroundColor Green',
     'Write-Host "  ============================================" -ForegroundColor Cyan',
     'Write-Host ""',
-    'Write-Host "  Local URL: http://localhost:9090"',
+    'Write-Host "  Local URL: http://localhost:' + apiPortOf(config) + '"',
     ...(isTailscale ? [
       'if ($TunnelUrl) { Write-Host "  Public URL: $TunnelUrl" -ForegroundColor Green }',
     ] : []),
@@ -1506,15 +1524,18 @@ function generatePowerShellScript(config: HubScriptConfig): string {
 // Public API
 // ─────────────────────────────────────────────────────────
 
+/** The setup script text for a config (pure -- no DOM), so tools can generate hubs outside the browser. */
+export function generateSetupScript(config: HubScriptConfig, os: 'windows' | 'mac' | 'linux'): string {
+  return os === 'windows' ? generatePowerShellScript(config) : generateBashScript(config);
+}
+
 /** Generates and triggers a browser download of the setup script. */
 export function downloadSetupScript(
   config: HubScriptConfig,
   os: 'windows' | 'mac' | 'linux'
 ): void {
   const isWindows = os === 'windows';
-  const content = isWindows
-    ? generatePowerShellScript(config)
-    : generateBashScript(config);
+  const content = generateSetupScript(config, os);
   const filename = isWindows ? 'citinet-setup.ps1' : 'citinet-setup.sh';
 
   // Windows PowerShell 5.1 (unlike pwsh/bash) reads a .ps1 file using the
