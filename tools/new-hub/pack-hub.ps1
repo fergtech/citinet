@@ -1,6 +1,6 @@
 # Pack a hub folder into one zip to move it to another machine. Stops the hub cleanly first (a consistent database
 # copy needs Postgres shut down), zips everything, then starts the hub again unless -NoRestart.
-#   .\pack-hub.ps1 -HubDir H:\citinet-hubs\alder-creek -Out D:\alder-creek-move.zip
+#   .\pack-hub.ps1 -HubDir D:\citinet-hubs\my-hub -Out E:\my-hub-move.zip
 param([Parameter(Mandatory)][string]$HubDir, [Parameter(Mandatory)][string]$Out, [switch]$NoRestart)
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path "$HubDir\docker-compose.yml")) { throw "No docker-compose.yml in $HubDir" }
