@@ -51,6 +51,7 @@ const { createKnowledgeVault } = require('./knowledgeVault');
 const { createKnowledgePacks } = require('./knowledgePacks');
 const { createExternalFeeds } = require('./externalFeeds');
 const { startCertAgent } = require('./certAgent');
+const { createLanAccessRouter, startLanAccessWatch } = require('./caddyConfig');
 const { startRegistryHeartbeat } = require('./registryHeartbeat');
 const { startBlogSync } = require('./blogSyncHeartbeat');
 const { pushToUser, initCommsDb, createCommsRouter, registerCallEventHistoryRoute, attachCommsSignaling, livekitConfigured } = require('./comms');
@@ -4172,6 +4173,8 @@ app.use('/api/internal', stackHealth.internal);
 app.use('/api/admin/stack', stackHealth.admin);
 const opsSettings = createOpsSettings({ pool, authenticate, express, sidecarToken: ADMIN_SIDECAR_TOKEN });
 app.use('/api/admin/ops', opsSettings.admin);
+// Opt-in plain-http local-network access (<slug>.local) -- see caddyConfig.js
+app.use('/api/admin/lan-access', createLanAccessRouter({ authenticate, express }));
 app.use('/api/internal', opsSettings.internal);
 app.use('/api/tools', createHubToolsRouter({ express }));
 // Hub-hosted static apps (admin upload, public serve). Must stay above the SPA fallback.
@@ -12055,6 +12058,7 @@ async function start() {
   attachCommsSignaling(httpServer, pool);
 
   startCertAgent();
+  startLanAccessWatch();
   startRegistryHeartbeat();
   startBlogSync(pool);
 }

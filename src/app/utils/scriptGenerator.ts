@@ -406,6 +406,9 @@ function getComposeYaml(config: HubScriptConfig): string {
     '      - LAN_IP=' + vd('LAN_IP', ''),
     '      - HUB_CERT_SECRET=' + v('HUB_CERT_SECRET'),
     '      - HUB_HTTPS_HOSTNAME=' + v('HUB_HTTPS_HOSTNAME'),
+    // Host port Caddy's plain-http side is published on (default 80) -- only so the admin
+    // screen can show the right local-network address when it isn't 80.
+    '      - HTTP_PORT=' + vd('HTTP_PORT', '80'),
     '      - ADMIN_USERNAME=' + v('ADMIN_USERNAME'),
     '      - ADMIN_PASSWORD=' + v('ADMIN_PASSWORD'),
     '      - KNOWLEDGE_DIR=/knowledge',
@@ -715,6 +718,12 @@ function getCaddyfileContent(config: HubScriptConfig): string {
     ] : []),
     '    reverse_proxy citinet-api:9090',
     '}',
+    '',
+    '# Plain-http "<slug>.local" front door for a home network with no internet. Absent unless the',
+    '# hub admin turns it on (Hub admin -> Local network access), which makes citinet-api write',
+    '# lan-access.caddy next to the certs. A glob with no match is only a warning, so this is',
+    '# harmless while the setting is off.',
+    'import /data/certs/lan-*.caddy',
     '',
   ].join('\n');
 }

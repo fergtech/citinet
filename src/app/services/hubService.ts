@@ -7,8 +7,8 @@
  * Future: Will integrate with centralized hub registry
  */
 
-import type { Hub, HubConnection, HubConnectionStatus, HubInfoResponse, HubStatusResponse, HubUser, HubMeta, HubAuthCredentials, HubFile, HubFolder, HubMember, HubConversation, HubParticipant, HubMessage, HubMessageAttachment, HubMessageReaction, HubConversationMediaItem, HubPost, HubPostReply, HubNote, HubEventAttendee, HubIconFields, SearchResults, CallMode, CallTokenResponse, LiveCommsItem, HubCallEvent, StackServiceStatus, StackAlert, StackHealth, StackUpdates, EmailSettingsStatus, EmailSettingsInput } from '../types/hub';
-import { generateUserKeys, hasKeys, clearKeys, getStoredPublicKeyJwk, generateRecoveryPhrase, encryptNoteBody, decryptNoteBody, isNoteEncrypted, createKeyBackup, restoreKeyBackup, encryptMessage, decryptMessage, isMessageEncrypted, encryptFileBuffer, decryptFileBuffer, isFileEncrypted, decryptKeyBackup, exportKeyMaterial, importKeyMaterial, KeyBackupUnavailableError } from '../utils/crypto';
+import type { Hub, HubConnection, HubConnectionStatus, HubInfoResponse, HubStatusResponse, HubUser, HubMeta, HubAuthCredentials, HubFile, HubFolder, HubMember, HubConversation, HubParticipant, HubMessage, HubMessageAttachment, HubMessageReaction, HubConversationMediaItem, HubPost, HubPostReply, HubNote, HubEventAttendee, HubIconFields, SearchResults, CallMode, CallTokenResponse, LiveCommsItem, HubCallEvent, StackServiceStatus, StackAlert, StackHealth, StackUpdates, LanAccessState, EmailSettingsStatus, EmailSettingsInput } from '../types/hub';
+import { generateUserKeys, hasKeys, clearKeys, getStoredPublicKeyJwk, generateRecoveryPhrase, encryptNoteBody, decryptNoteBody, isNoteEncrypted, createKeyBackup, restoreKeyBackup, encryptMessage, decryptMessage, isMessageEncrypted, encryptFileBuffer, decryptFileBuffer, isFileEncrypted, decryptKeyBackup, exportKeyMaterial, importKeyMaterial, KeyBackupUnavailableError, assertEncryptionAvailable, undecryptablePlaceholder } from '../utils/crypto';
 import type { KeyMaterial } from '../utils/crypto';
 import { seenPosts } from '../utils/seenStore';
 import type { KeyBackupPayload } from '../utils/crypto';
@@ -1254,6 +1254,7 @@ class HubService {
     // Encrypt body for DMs if we can resolve the peer's public key
     let encryptedBody = messageBody;
     if (members && members.length === 2) {
+      assertEncryptionAvailable('This message'); // a DM must never go out as plain text
       let peerKey: string | null;
       try {
         peerKey = await this.resolveDmPeerKey(hubSlug, members);
@@ -1315,6 +1316,10 @@ class HubService {
     const token = connection.user?.authToken;
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    // Check before any attachment is uploaded: a DM's text and its private files must
+    // never go out unencrypted, and uploading first would leave orphaned files behind.
+    if ((members && members.length === 2) || files.length > 0) assertEncryptionAvailable('This message');
 
     // Strategy: upload each file first via /api/files, then send message with attachment refs
     const attachments: HubMessageAttachment[] = [];
@@ -1624,6 +1629,7 @@ class HubService {
     if (!connection.hub.tunnelUrl) throw new Error('Hub has no tunnel URL');
     if (!connection.user?.authToken) throw new Error('Session expired — please log in again.');
     if (files.length === 0) throw new Error('No files to upload');
+    if (!isPublic) assertEncryptionAvailable('Private files'); // never fall back to an unencrypted upload
 
     // Encrypt private files client-side — skip for large files to avoid
     // loading gigabytes into the JS heap. Streaming encryption is a future task.
@@ -2039,7 +2045,7 @@ class HubService {
    * correctly. Caller passes `isPrivate` from the file's own is_public/
    * web_public flags (see FilesScreen's handleDownload).
    */
-  async downloadFile(hubSlug: string, fileName: string, isPrivate = false): Promise<void> {
+  async downloadFile(hubSlug: string, fileName: string, isPrivateHint?: boolean): Promise<void> {
     const connection = this.getHubConnection(hubSlug);
     const authToken = connection?.user?.authToken;
     const baseUrl = connection?.hub.tunnelUrl;
@@ -2061,6 +2067,13 @@ class HubService {
       const { token: dlToken } = await tokRes.json();
       const dlUrl = `${baseUrl}/api/files/${encodeURIComponent(fileName)}/download?token=${dlToken}`;
 
+      // Don't trust the caller's flag alone. Messages and Initiatives call this with no
+      // flag at all, and a file promoted from private to shared can still be ciphertext
+      // underneath -- in both cases a native download would save encrypted bytes under a
+      // normal-looking name (a ".docx" that is not a Word file). The file's first 4 bytes
+      // say what it really is; a tiny Range request costs next to nothing.
+      const isPrivate = isPrivateHint === true || await this.looksEncrypted(dlUrl);
+
       if (!isPrivate) {
         // Public/hub file: let the browser stream the download natively, no
         // JS buffering, works for a file of any size — unchanged from before.
@@ -2079,16 +2092,19 @@ class HubService {
       const res = await fetch(dlUrl);
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
       const buf = await res.arrayBuffer();
+      // Label the saved bytes with the file's real type (the server already sends it) so the
+      // download isn't an untyped blob -- some download scanners treat those with more suspicion.
+      const mimeType = res.headers.get('content-type') || '';
       let blob: Blob;
       if (isFileEncrypted(buf)) {
         const plainBuf = await decryptFileBuffer(this.keyScope(hubSlug), buf);
         if (!plainBuf) throw new Error("Couldn't decrypt this file on this device.");
-        blob = new Blob([plainBuf]);
+        blob = new Blob([plainBuf], { type: mimeType });
       } else {
         // Private but not actually encrypted (predates client-side file
         // encryption, or came from a client that doesn't do it) — same
         // bytes, no decrypt needed.
-        blob = new Blob([buf]);
+        blob = new Blob([buf], { type: mimeType });
       }
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2100,6 +2116,23 @@ class HubService {
       URL.revokeObjectURL(blobUrl);
     } catch (err) {
       console.error('Download error:', err);
+    }
+  }
+
+  /** True if the file at this (token) URL starts with the client-side-encryption marker. Best effort: false on any error. */
+  private async looksEncrypted(url: string): Promise<boolean> {
+    try {
+      const r = await fetch(url, { headers: { Range: 'bytes=0-3' } });
+      if (!r.ok || !r.body) return false;
+      // Read just the first chunk and stop: if a server ever ignored the Range header this
+      // must not pull a multi-gigabyte file into memory for a 4-byte question.
+      const reader = r.body.getReader();
+      const { value } = await reader.read();
+      reader.cancel().catch(() => {});
+      if (!value || value.length < 4) return false;
+      return isFileEncrypted(value.slice(0, 4).buffer);
+    } catch {
+      return false;
     }
   }
 
@@ -3077,7 +3110,7 @@ class HubService {
       return {
         ...note,
         body_rich: null,
-        body_plain: '[Encrypted — open on the device where you created this note, or restore your key backup]',
+        body_plain: undecryptablePlaceholder('note'),
         decryptFailed: true,
       };
     }
@@ -3111,6 +3144,7 @@ class HubService {
     // Encrypt body if content key is available and there is content to encrypt
     let payload = { ...data };
     if ((data.body_plain || data.body_rich) && (data.body_plain || data.body_rich !== undefined)) {
+      assertEncryptionAvailable('This note'); // never fall through to storing it as plain text
       const enc = await encryptNoteBody(this.keyScope(hubSlug), data.body_rich ?? null, data.body_plain ?? '');
       if (enc) payload = { ...payload, body_plain: enc.body_plain, body_rich: enc.body_rich ?? undefined };
     }
@@ -3134,6 +3168,7 @@ class HubService {
     let sendPatch = { ...patch };
     if (patch.body_plain !== undefined || patch.body_rich !== undefined) {
       if (!patch.is_public) {
+        assertEncryptionAvailable('This note'); // never fall through to storing it as plain text
         const enc = await encryptNoteBody(
           this.keyScope(hubSlug),
           patch.body_rich ?? null,
@@ -3343,6 +3378,26 @@ class HubService {
     const response = await fetch(`${tunnelUrl}/api/admin/stack/updates`, { headers });
     if (!response.ok) await this.parseErrorResponse(response, hubSlug);
     return (await response.json()) as StackUpdates;
+  }
+
+  /** Opt-in plain-http local-network access (`<slug>.local`). GET /api/admin/lan-access (admin). */
+  async getLanAccess(hubSlug: string): Promise<LanAccessState> {
+    const { headers, tunnelUrl } = this.getAuthHeaders(hubSlug);
+    const response = await fetch(`${tunnelUrl}/api/admin/lan-access`, { headers });
+    if (!response.ok) await this.parseErrorResponse(response, hubSlug);
+    return (await response.json()) as LanAccessState;
+  }
+
+  /** Turn local-network access on/off. PUT /api/admin/lan-access (admin). Throws with the server's reason if Caddy won't take it. */
+  async setLanAccess(hubSlug: string, enabled: boolean): Promise<LanAccessState> {
+    const { headers, tunnelUrl } = this.getAuthHeaders(hubSlug);
+    const response = await fetch(`${tunnelUrl}/api/admin/lan-access`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!response.ok) await this.parseErrorResponse(response, hubSlug);
+    return (await response.json()) as LanAccessState;
   }
 
   /** Re-check the registry now instead of waiting for the next scheduled check. POST /api/admin/stack/updates/check */

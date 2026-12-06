@@ -687,6 +687,18 @@ export interface StackUpdateService {
   note: string | null;
 }
 
+/** State of the opt-in plain-http local-network access (GET/PUT /api/admin/lan-access). */
+export interface LanAccessState {
+  /** False when this hub can't manage the setting (e.g. no automatic HTTPS front door); `reason` says why. */
+  available: boolean;
+  enabled: boolean;
+  /** The name the hub answers to on the local network, e.g. `hub1.local`. */
+  host: string;
+  /** What to type / scan, e.g. `http://hub1.local`. Null when unavailable. */
+  url: string | null;
+  reason?: string;
+}
+
 export interface StackUpdates {
   available: boolean;
   /** An older sidecar image that predates update checks. */

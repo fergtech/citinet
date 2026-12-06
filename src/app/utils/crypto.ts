@@ -13,6 +13,49 @@
  *   body_rich = null when encrypted
  */
 
+// ── Secure-context awareness ──────────────────────────────
+
+/**
+ * True when this page can do real encryption. Browsers only expose
+ * `crypto.subtle` on secure origins (https, or http://localhost), so a hub
+ * opened over plain http on the local network (e.g. http://hub1.local) has no
+ * encryption at all -- not "the wrong keys", none.
+ */
+export function isEncryptionAvailable(): boolean {
+  return typeof globalThis.crypto !== 'undefined' && !!globalThis.crypto.subtle;
+}
+
+/** Thrown instead of quietly storing private content unencrypted. */
+export class InsecureConnectionError extends Error {
+  constructor(what: string) {
+    super(
+      `${what} can't be saved over this connection: it isn't secure (http), so your browser can't encrypt it. ` +
+      `Open this hub at its https address to use private notes, messages and files.`,
+    );
+    this.name = 'InsecureConnectionError';
+  }
+}
+
+/** Fail closed: call before writing anything that must be end-to-end encrypted. */
+export function assertEncryptionAvailable(what: string): void {
+  if (!isEncryptionAvailable()) throw new InsecureConnectionError(what);
+}
+
+/**
+ * The text shown in place of content this device can't decrypt. The cause matters:
+ * on an insecure page the fix is "use the https address", not "find the other device".
+ */
+export function undecryptablePlaceholder(kind: 'note' | 'message'): string {
+  if (!isEncryptionAvailable()) {
+    return kind === 'note'
+      ? '[Encrypted — this page isn\'t using a secure (https) connection, so it can\'t be unlocked here. Open this hub at its https address.]'
+      : '[Encrypted — this page isn\'t using a secure (https) connection, so it can\'t be unlocked here]';
+  }
+  return kind === 'note'
+    ? '[Encrypted — open this hub at the address where you created the note, or restore your key backup]'
+    : '[Encrypted — open this hub at the address where you set up messages, or restore your key backup]';
+}
+
 // ── IndexedDB helpers ─────────────────────────────────────
 
 const DB_NAME    = 'citinet-keys';
@@ -389,11 +432,11 @@ export async function decryptMessage(
   try {
     if (!isMessageEncrypted(body)) return body;
     const key = await deriveConversationKey(hubSlug, theirPublicKeyJwk, conversationId);
-    if (!key) return '[Encrypted — open on the device where you set up messages]';
+    if (!key) return undecryptablePlaceholder('message');
     const { ct, iv } = JSON.parse(body) as { ct: string; iv: string };
     return await aesDecrypt(key, ct, iv);
   } catch {
-    return '[Encrypted message]';
+    return isEncryptionAvailable() ? '[Encrypted message]' : undecryptablePlaceholder('message');
   }
 }
 

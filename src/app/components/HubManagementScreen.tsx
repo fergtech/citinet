@@ -13,6 +13,7 @@ import { SpacesGlyph, SearchGlyph } from './icons';
 import { DEFAULT_ENABLED_APPS } from '../data/appTiles';
 import { registryService } from '../services/registryService';
 import { JoinQrCard } from './JoinQrCard';
+import { LanAccessCard } from './LanAccessCard';
 import { HubIcon, hubIconRegistryFields, HUB_ICON_SYMBOLS, HUB_ICON_SOLID_COLORS, HUB_ICON_GRADIENTS } from './HubIcon';
 import { NetworkReachTab } from './NetworkReachTab';
 import { OffsiteBackupTab } from './OffsiteBackupTab';
@@ -1178,6 +1179,9 @@ export function HubManagementScreen({ onBack }: HubManagementScreenProps) {
 
             {/* ── Join QR Code ── */}
             <JoinQrCard tunnelUrl={currentHub?.tunnelUrl ?? ''} />
+
+            {/* ── Local network access (opt-in, no internet needed) ── */}
+            {currentHub?.slug && <LanAccessCard hubSlug={currentHub.slug} />}
           </div>
         )}
 

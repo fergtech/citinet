@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const forge = require('node-forge');
 const { postJson } = require('./httpsPostJson');
+const caddyConfig = require('./caddyConfig');
 
 const CERT_DIR = '/app/caddy-data';
 const CERT_PATH = path.join(CERT_DIR, 'cert.pem');
@@ -69,40 +70,14 @@ function daysUntilExpiry() {
 }
 
 async function reloadCaddy(hostname) {
-  const caddyfile = [
-    '{',
-    '    admin 0.0.0.0:2019 {',
-    '        origins citinet-caddy:2019',
-    '    }',
-    '}',
-    '',
-    hostname + ' {',
-    // Caddy diffs the adapted config and silently no-ops a /load whose
-    // config is byte-identical to what's already running -- it will NOT
-    // re-read cert_file/key_file from disk in that case, even though their
-    // contents changed. This header's value differs on every call, forcing
-    // Caddy to see a real change and actually reload the certificate files.
-    '    header X-Cert-Refreshed "' + new Date().toISOString() + '"',
-    '    tls /data/certs/cert.pem /data/certs/key.pem',
-    '    reverse_proxy citinet-api:9090',
-    '}',
-    '',
-  ].join('\n');
-  try {
-    // Caddy's admin API checks the request's Origin header against its
-    // configured `origins` list regardless of enforce_origin -- without
-    // this, every reload gets a 403 "client is not allowed to access from
-    // origin ''" since a plain server-side fetch() sends no Origin header
-    // by default.
-    await fetch('http://citinet-caddy:2019/load', {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/caddyfile', Origin: 'http://citinet-caddy:2019' },
-      body: caddyfile,
-    });
-    console.log('[certAgent] Caddy reloaded with the new certificate');
-  } catch (err) {
-    console.error('[certAgent] Caddy reload failed (it will pick up the new cert on its own next restart):', err.message);
-  }
+  // The Caddyfile itself comes from caddyConfig.buildCaddyfile -- the one place that knows
+  // every part of it (cert, calls route, the optional local-network block). A reload here
+  // used to rebuild a trimmed copy and silently drop anything else Caddy had been given.
+  // refreshCert: Caddy no-ops a /load that adapts to identical config and would then not
+  // re-read the cert files that just changed on disk.
+  const r = await caddyConfig.reloadCaddy(hostname, { refreshCert: true });
+  if (r.ok) console.log('[certAgent] Caddy reloaded with the new certificate');
+  else console.error('[certAgent] Caddy reload failed (it will pick up the new cert on its own next restart):', r.error);
 }
 
 async function ensureCert() {

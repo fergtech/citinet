@@ -36,6 +36,7 @@ import { MinimizedBroadcastBar } from './comms/MinimizedBroadcastBar';
 import { HubIcon, hubIconRegistryFields } from './HubIcon';
 import { hubPath, clearSubdomainCache, beginHubBrowsing } from '../utils/subdomain';
 import { UpdateAvailableBanner } from './UpdateAvailableBanner';
+import { InsecureConnectionNotice } from './InsecureConnectionNotice';
 import { isPublicHubOrigin, goToShell } from '../utils/shellOrigin';
 import { APP_TILES, DOCK_PRIORITY_SCREENS, DEFAULT_ENABLED_APPS, CN_TILE_AI, CN_TILE_VENDOR, CN_TILE_SUGGEST } from '../data/appTiles';
 import { HUB_CATEGORIES } from '../data/hubCategories';
@@ -1154,6 +1155,11 @@ export function HubLayout({ children }: { children: React.ReactNode }) {
               </div>
             )}
           </div>
+        </div>
+
+        {/* Unsecured-connection notice — everyone, only when the page has no encryption (plain http) */}
+        <div className="shrink-0 w-full max-w-6xl mx-auto px-3 pt-2 md:px-8 md:pt-3 empty:hidden">
+          <InsecureConnectionNotice />
         </div>
 
         {/* Admin update notice — one copy, shown at every screen width (empty when there's nothing to say) */}
