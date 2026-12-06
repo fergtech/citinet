@@ -14,6 +14,8 @@ citinet-db        (internal)       — PostgreSQL 16 — all structured data
 citinet-storage   (internal)       — MinIO — file and media object storage
 citinet-caddy     (port 443/80)    — automatic HTTPS + reverse proxy (the actual LAN/public entry point)
 citinet-backup    (internal)       — nightly DB + file backups, rotated (see Backups below)
+citinet-admin     (not published)  — internal-only Docker status/restart API for Hub Management's System tab
+citinet-kiwix     (internal)       — reader for .zim archives in the Library
 citinet-ollama    (internal)       — local AI assistant, only if enabled in the wizard
 citinet-livekit   (7880/7881/50000-50100 UDP) — self-hosted WebRTC SFU for calls/broadcasts, only if enabled
 ```
@@ -45,10 +47,11 @@ Everything lives in a directory on a drive you choose. Moving the hub to a diffe
 
 1. Open the Citinet web portal (or `http://localhost:5173` if running locally)
 2. Click **Create Hub**
-3. Complete the 6-step wizard:
-   - Hub name, location, description, visibility
-   - Choose where your data lives (default: `./data` next to `docker-compose.yml`)
-   - Tailscale URL for public access (optional)
+3. Complete the 7-step wizard:
+   - Identity: hub name, location, description
+   - Access: how people reach it (local network or Tailscale) and where your data lives
+   - Your admin account
+   - Apps, the optional AI assistant and optional calls/broadcasts
 4. Download the generated setup script for your OS
 
 The wizard generates a complete `docker-compose.yml`, a `.env` file with all credentials pre-filled, and a one-shot install script.
