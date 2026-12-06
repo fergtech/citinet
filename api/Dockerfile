@@ -38,8 +38,10 @@ WORKDIR /app
 # libvips-version wall, so this shells out to `convert` the same way HEIC
 # conversion shells out to `heif-convert`.
 RUN apk add --no-cache libheif-tools imagemagick
-COPY api/package.json ./
-RUN npm install --omit=dev --ignore-scripts
+# The lockfile is copied and installed with `npm ci` so image builds are reproducible and
+# fail loudly if package.json and the lockfile drift apart.
+COPY api/package.json api/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
 # Every top-level api/*.js file gets copied in -- including the Vercel-only
 # functions (registry.js, blog-sync.js, cert-broker.js), which is fine: they're
 # never require()'d by server.js so they're just inert bytes in the image.
