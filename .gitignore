@@ -42,6 +42,9 @@ Thumbs.db
 # Local AI context / brain files
 CLAUDE_CONTEXT.md
 
+# Local security vendor false-positive report
+/docs/security-vendor-false-positive-report.md
+
 # Local Claude editor/agent local settings
 # Ignore the per-developer Claude settings file so it isn't committed
 .claude/settings.local.json
