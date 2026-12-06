@@ -8,7 +8,7 @@
 
 Hubs accessed via `http://citinet:9090` on a local network show a browser "connection is not secure" warning. This erodes member trust and is a real risk if credentials are submitted over unencrypted HTTP — even on a network the hub operator controls.
 
-The Tailscale tunnel (`https://hub2.tail42ec5e.ts.net`) solves this for internet-connected hubs, but CitiNet is designed to support **fully offline community hubs** where no internet connection exists. Those hubs need a local-only TLS solution.
+The Tailscale tunnel (`https://your-hub.tail12345.ts.net`) solves this for internet-connected hubs, but CitiNet is designed to support **fully offline community hubs** where no internet connection exists. Those hubs need a local-only TLS solution.
 
 ---
 
