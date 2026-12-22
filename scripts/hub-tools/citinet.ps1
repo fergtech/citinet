@@ -233,7 +233,7 @@ function Cmd-Stop {
 function Do-BackupNow {
   if (-not (HasService 'citinet-backup')) { Say '  (no backup service on this hub)'; return $false }
   Say 'Taking a backup now (the backup service runs one the moment it starts)...'
-  $since = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')
+  $since = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   Dc restart citinet-backup *> $null
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 3
@@ -319,7 +319,7 @@ function Cmd-Update {
   if (-not (PreflightAddrs)) { Die 'Update cancelled - nothing changed.' }
 
   Head1 '1/4  Backing up first'
-  if (-not (Do-BackupNow)) { $a = Read-Host '  Backup did not finish cleanly. Continue the update anyway? [y/N]'; if ($a -notmatch '^(y|yes)$') { Die 'Update cancelled - nothing changed.' } }
+  if (-not (Do-BackupNow)) { $a = Read-Host '  Backup did not finish cleanly. Continue the update anyway? [y/N]'; if ("$a" -notmatch '^(y|yes)$') { Die 'Update cancelled - nothing changed.' } }
 
   Head1 '2/4  Saving the current version (so you can roll back)'
   foreach ($s in $plan) { $img = ImgOf $s; $repo = ($img -replace ':[^:/]+$', ''); if (LocalId $img) { docker tag $img "${repo}:rollback-$ts"; Say "  saved ${repo}:rollback-$ts" } }

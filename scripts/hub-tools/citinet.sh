@@ -216,7 +216,7 @@ cmd_stop() {
 backup_now() {
   has_service citinet-backup || { say "  (no backup service on this hub)"; return 1; }
   say "Taking a backup now (the backup service runs one the moment it starts)…"
-  since="$(date -u +%Y-%m-%dT%H:%M:%S)"
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   $DC restart citinet-backup >/dev/null 2>&1 || return 1
   for i in $(seq 1 60); do
     sleep 3

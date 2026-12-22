@@ -1694,6 +1694,20 @@ function blockedPairClause(authorColumn, viewerParam) {
   )`;
 }
 
+/**
+ * WHERE-clause for "may this viewer read this post": private posts only for
+ * their author, space posts only for active members unless shared to the feed,
+ * and nothing across a block. Same rules as /api/search. Anything that reads
+ * posts on a member's behalf without naming one feed or space needs this.
+ */
+function postVisibleClause(alias, viewerParam) {
+  return `(${alias}.visibility != 'private' OR ${alias}.author_id = $${viewerParam})
+    AND (${alias}.space_id IS NULL OR ${alias}.shared_to_feed = TRUE
+         OR EXISTS (SELECT 1 FROM hub_space_members sm
+                     WHERE sm.space_id = ${alias}.space_id AND sm.user_id = $${viewerParam} AND sm.status = 'active'))
+    AND ${blockedPairClause(`${alias}.author_id`, viewerParam)}`;
+}
+
 /** True if a block exists between the two users, in either direction. */
 async function isBlockedPair(userIdA, userIdB) {
   const { rows } = await pool.query(
@@ -10730,18 +10744,20 @@ async function embedPost(postId, title, body, category) {
   );
 }
 
-async function retrieveRelevantPosts(query, topK = 6) {
+async function retrieveRelevantPosts(query, viewerId, topK = 6) {
   const qEmb = await getEmbedding(query);
-  const { rows } = await pool.query(`
-    SELECT p.id, p.title, p.body, p.category, p.created_at, e.embedding
-    FROM hub_posts p
-    JOIN hub_post_embeddings e ON e.post_id = p.id
-  `);
+  const { rows } = await pool.query(
+    `SELECT p.id, p.title, p.body, p.category, p.created_at, e.embedding
+     FROM hub_posts p
+     JOIN hub_post_embeddings e ON e.post_id = p.id
+     WHERE ${postVisibleClause('p', 1)}`,
+    [viewerId],
+  );
   if (rows.length === 0) return [];
   return rows
     .map((row) => ({
       ...row,
-      score: cosineSimilarity(qEmb, JSON.parse(row.embedding)),
+      score: cosineSimilarity(qEmb, row.embedding), // JSONB arrives already parsed
     }))
     .sort((a, b) => b.score - a.score)
     .slice(0, topK)
@@ -10884,7 +10900,7 @@ async function ensureDefaultModelsPulled(chatModel) {
   }
 }
 
-async function buildHubContext(query = '') {
+async function buildHubContext(query, viewerId) {
   try {
     const [cfgResult, membersResult] = await Promise.all([
       pool.query(
@@ -10905,7 +10921,7 @@ async function buildHubContext(query = '') {
     // Try RAG first when a query is available and embedding model is ready
     if (query && (await isEmbedModelAvailable())) {
       try {
-        const relevant = await retrieveRelevantPosts(query);
+        const relevant = await retrieveRelevantPosts(query, viewerId);
         if (relevant.length > 0) {
           usingRag = true;
           postLines = relevant
@@ -10927,7 +10943,10 @@ async function buildHubContext(query = '') {
     // Fallback: most recent posts
     if (!postLines) {
       const { rows } = await pool.query(
-        `SELECT title, body, category, created_at FROM hub_posts ORDER BY created_at DESC LIMIT 15`,
+        `SELECT p.title, p.body, p.category, p.created_at FROM hub_posts p
+         WHERE ${postVisibleClause('p', 1)}
+         ORDER BY p.created_at DESC LIMIT 15`,
+        [viewerId],
       );
       postLines = rows
         .map((p) => {
@@ -11242,11 +11261,11 @@ const HUB_TOOLS = [
 
 const WRITE_TOOLS = new Set(['create_post', 'create_poll']);
 
-async function executeReadTool(toolName, args) {
+async function executeReadTool(toolName, args, viewerId) {
   switch (toolName) {
     case 'search_hub_posts': {
       if (await isEmbedModelAvailable()) {
-        const results = await retrieveRelevantPosts(args.query, 8);
+        const results = await retrieveRelevantPosts(args.query, viewerId, 8);
         if (!results.length) return 'No relevant posts found.';
         return results
           .map(
@@ -11256,8 +11275,10 @@ async function executeReadTool(toolName, args) {
           .join('\n');
       }
       const { rows } = await pool.query(
-        `SELECT title, body, category FROM hub_posts WHERE title ILIKE $1 OR body ILIKE $1 LIMIT 8`,
-        [`%${args.query}%`],
+        `SELECT p.title, p.body, p.category FROM hub_posts p
+         WHERE (p.title ILIKE $1 OR p.body ILIKE $1) AND ${postVisibleClause('p', 2)}
+         LIMIT 8`,
+        [`%${args.query}%`, viewerId],
       );
       return rows.length
         ? rows
@@ -11271,9 +11292,9 @@ async function executeReadTool(toolName, args) {
     case 'get_member_info': {
       const { rows } = await pool.query(
         `SELECT u.username, u.is_admin, u.created_at,
-                (SELECT COUNT(*) FROM hub_posts WHERE author_id = u.id)::int AS post_count
-         FROM hub_users u WHERE username ILIKE $1 AND status = 'approved' LIMIT 1`,
-        [args.username],
+                (SELECT COUNT(*) FROM hub_posts p WHERE p.author_id = u.id AND ${postVisibleClause('p', 2)})::int AS post_count
+         FROM hub_users u WHERE username ILIKE $1 AND status = 'approved' AND ${blockedPairClause('u.id', 2)} LIMIT 1`,
+        [args.username, viewerId],
       );
       if (!rows[0]) return `No member found with username "${args.username}".`;
       const m = rows[0];
@@ -11281,12 +11302,14 @@ async function executeReadTool(toolName, args) {
     }
     case 'summarize_thread': {
       const [post, replies] = await Promise.all([
-        pool.query(`SELECT title, body FROM hub_posts WHERE id = $1`, [
-          args.post_id,
-        ]),
         pool.query(
-          `SELECT u.username, r.body FROM hub_post_replies r JOIN hub_users u ON u.id = r.author_id WHERE r.post_id = $1 ORDER BY r.created_at`,
-          [args.post_id],
+          `SELECT p.title, p.body FROM hub_posts p WHERE p.id = $1 AND ${postVisibleClause('p', 2)}`,
+          [args.post_id, viewerId],
+        ),
+        pool.query(
+          `SELECT u.username, r.body FROM hub_post_replies r JOIN hub_users u ON u.id = r.author_id
+           WHERE r.post_id = $1 AND ${blockedPairClause('r.author_id', 2)} ORDER BY r.created_at`,
+          [args.post_id, viewerId],
         ),
       ]);
       if (!post.rows[0]) return 'Post not found.';
@@ -11365,7 +11388,7 @@ app.post('/api/ai/chat', authenticate, aiLimiter, async (req, res) => {
 
   const lastUserMsg =
     messages.filter((m) => m.role === 'user').pop()?.content || '';
-  const systemContext = await buildHubContext(lastUserMsg);
+  const systemContext = await buildHubContext(lastUserMsg, req.user.id);
   const ollamaMessages = [
     { role: 'system', content: systemContext },
     ...messages
@@ -11578,7 +11601,7 @@ app.post('/api/ai/chat', authenticate, aiLimiter, async (req, res) => {
       }
 
       // Read-only tool — execute silently, fold result back, return final response
-      const toolResult = await executeReadTool(toolName, toolArgs);
+      const toolResult = await executeReadTool(toolName, toolArgs, req.user.id);
       const messagesWithResult = [
         ...ollamaMessages,
         {

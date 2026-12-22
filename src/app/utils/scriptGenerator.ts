@@ -528,6 +528,11 @@ function getComposeYaml(config: HubScriptConfig): string {
     '        while true; do',
     '          ts=$$(date +%Y%m%d-%H%M%S)',
     '          echo "[backup] starting $$ts"',
+    // depends_on is ignored when Docker restarts containers after a reboot, so this
+    // can start before Postgres does. Without the wait the dump fails and isn't
+    // retried for a day. Bounded (10 min) so a truly dead db still reports FAILED.
+    '          n=0',
+    '          until pg_isready -q -h citinet-db -U citinet || [ $$n -ge 120 ]; do n=$$((n+1)); sleep 5; done',
     '          if pg_dump -h citinet-db -U citinet citinet > /backups/db-$$ts.sql 2>/backups/db-$$ts.err; then',
     // Kept uncompressed at a fixed path (overwritten, not timestamped) so restic
     // can dedup it against yesterday's content -- the gzip'd copy below is great
